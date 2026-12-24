@@ -1,0 +1,18 @@
+@import "tailwindcss";
+@import "@fontsource/ibm-plex-sans-thai/thai-400.css"; @import "@fontsource/ibm-plex-sans-thai/latin-400.css";
+@import "@fontsource/ibm-plex-sans-thai/thai-600.css"; @import "@fontsource/ibm-plex-sans-thai/latin-600.css";
+@theme { --font-sans: "IBM Plex Sans Thai", "Noto Sans Thai", "Leelawadee UI", Thonburi, sans-serif; --color-navy: #142B46; --color-navy2: #21405f; --color-blue: #2f6fb4; --color-sky: #e8f0f9; --color-gold: #C89A43; --color-bg: #F5F7FA; --color-line: #d8dfe8; --color-mute: #55647a; --color-bad: #b3261e; --color-ok: #1f7a4d; }
+@layer base {
+  body { @apply bg-bg text-navy font-sans antialiased; font-size: 16px; line-height: 1.6; }
+  h1,h2,h3,b,strong,th { font-weight: 600; } h1,p { text-wrap: pretty; } button { cursor: pointer; } button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 3px solid color-mix(in srgb, var(--color-blue) 55%, transparent); outline-offset: 2px; }
+}
+@layer components {
+  .btn, .btn2, .btnr { @apply inline-flex items-center justify-center gap-2 rounded-lg px-4 min-h-11 font-semibold disabled:opacity-45 transition-colors text-center; }
+  .btn { @apply bg-navy text-white hover:bg-navy2; } .btn2 { @apply bg-white text-navy border border-line hover:bg-sky; } .btnr { @apply bg-white text-bad border border-line hover:bg-red-50; } .sm { @apply min-h-9 px-3 text-sm; }
+  .inp { @apply w-full rounded-lg border border-[#9fb0c3] bg-white px-3 min-h-11 text-navy placeholder:text-[#7c8aa0]; } textarea.inp { @apply py-2; }
+  .card { @apply bg-white border border-line rounded-xl; } .lbl { @apply block text-sm font-semibold mb-1; }
+  .tbl { @apply w-full text-[15px]; } .tbl th { @apply text-left text-sm text-mute px-3 py-2 border-b border-line whitespace-nowrap; } .tbl td { @apply px-3 py-2 border-b border-line align-middle; } .tbl td:first-child { min-width: 10rem; } .num { @apply text-right tabular-nums; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+@media print { @page { size: A4; margin: 14mm; } .noprint { display: none !important; } body { background: #fff; font-size: 12pt; } .card { border-color: #bbb; break-inside: avoid; } }
