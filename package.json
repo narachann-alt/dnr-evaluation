@@ -1,7 +1,7 @@
 {
   "name": "dnr-evaluation",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite build && wrangler dev",
@@ -24,6 +24,7 @@
   "dependencies": {
     "@fontsource/ibm-plex-sans-thai": "^5.3.1",
     "exceljs": "^4.4.0",
+    "pdfmake": "^0.2.23",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
