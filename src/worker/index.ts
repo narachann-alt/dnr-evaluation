@@ -1,4 +1,4 @@
-import { ensureSchema } from './schema';
+import { ensureSchema } from './schema'; import { KINDS, inspect, effects, remove, restore, purge, sweep, Entry, Item } from './trash';
 import { Env, Err, bad, need, forbid, sha, token, normName, answerOk, score, checkQuestions, Q, Cell, zero, add, stats, suppress } from './lib';
 
 interface User { id: string; email: string; name: string; position: string | null; teacher_id: string | null; must_change: number; roles: { id: string; name: string; grants: Record<string, string[]>; departments: string[] | null }[] }
@@ -50,7 +50,7 @@ const myTargets = (c: Ctx, s: any) => rows(c.db.prepare(`SELECT t.id, t.snap FRO
 async function student(c: Ctx): Promise<Response> {
   const { db, now, p, body } = c, route = `${c.req.method} ${p[1] ?? ''}`;
   if (route === 'GET info') {
-    const x = await db.prepare(`SELECT name,status,opens,closes FROM campaigns WHERE token=? AND status<>'draft'`).bind(p[2] ?? '').first<any>();
+    const x = await db.prepare(`SELECT name,status,opens,closes FROM campaigns WHERE token=? AND status NOT IN ('draft','trash')`).bind(p[2] ?? '').first<any>();
     need(x, new Err(404, 'link_invalid', 'ลิงก์นี้ใช้ไม่ได้ กรุณาขอลิงก์ใหม่จากผู้ดูแล'));
     const set = JSON.parse((await db.prepare(`SELECT v FROM meta WHERE k='settings'`).first<any>()).v);
     return json({ name: x.name, opens: x.opens, closes: x.closes, state: live(x, now) ? 'open' : x.status === 'scheduled' && now < x.opens ? 'soon' : 'closed', org: set.org, logo: set.logo });
@@ -120,7 +120,7 @@ const gDept = `(SELECT p.department_id FROM programs p WHERE p.id=g.program_id)`
 const groupDepts = async (c: Ctx, ids: string[]) => new Map((await rows(c.db.prepare(`SELECT g.id, ${gDept} d FROM groups g WHERE g.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids)))).map(r => [r.id, r.d as string | null]));
 
 // ---------- รอบประเมิน ----------
-const campaign = async (c: Ctx, id: string) => { const x = await c.db.prepare(`SELECT * FROM campaigns WHERE id=?`).bind(id).first<any>(); need(x && (x.approver_id === c.me.id || can(c.me, 'campaigns', 'view', [x.department_id])), new Err(404, 'not_found', 'ไม่พบรอบประเมิน')); return x; };
+const campaign = async (c: Ctx, id: string) => { const x = await c.db.prepare(`SELECT * FROM campaigns WHERE id=?`).bind(id).first<any>(); need(x && x.status !== 'trash' && (x.approver_id === c.me.id || can(c.me, 'campaigns', 'view', [x.department_id])), new Err(404, 'not_found', 'ไม่พบรอบประเมิน')); return x; };
 const cells = async (c: Ctx, id: string) => (await rows(c.db.prepare(`SELECT * FROM targets WHERE campaign_id=?`).bind(id))).map(t => ({ id: t.id, teacher_id: t.teacher_id as string, group_id: t.group_id as string, snap: JSON.parse(t.snap), cell: { eligible: t.eligible ?? 0, never: t.never ?? 0, n: t.n ?? 0, sum: t.sum ?? 0, ss: t.ss ?? 0, hist: JSON.parse(t.hist ?? '{}') } as Cell }));
 const DONE = ['under_review', 'approved', 'published', 'archived'], OUT = ['published', 'archived'];
 
@@ -141,9 +141,10 @@ async function finalize(c: Ctx, x: any) {
     ]);
   } catch (e) { await c.db.prepare(`UPDATE campaigns SET status='scheduled' WHERE id=? AND status='finalizing'`).bind(id).run(); throw e; }
 }
+const gName = `coalesce(g.name,(SELECT json_extract(t.snap,'$.group') FROM targets t WHERE t.campaign_id=m.campaign_id AND t.group_id=m.group_id LIMIT 1),'ห้องที่ถูกลบ')`;
 async function campaigns(c: Ctx): Promise<Response> {
   const { db, me, p, body, now } = c, m = c.req.method, id = p[1], act = p[2];
-  if (!id && m === 'GET') return json((await rows(db.prepare(`SELECT x.id,x.name,x.term_id,x.department_id,x.form_id,x.opens,x.closes,x.min_n,x.status,x.approver_id,x.approver_title,x.approved_name,x.approved_title,x.approved_at,x.token,x.group_ids,u.name approver_name,(SELECT count(DISTINCT student_id) FROM members WHERE campaign_id=x.id) eligible,(SELECT count(*) FROM participations WHERE campaign_id=x.id) submitted,(SELECT count(*) FROM feedback WHERE campaign_id=x.id AND state='pending') pending FROM campaigns x LEFT JOIN users u ON u.id=x.approver_id ORDER BY x.opens DESC`))).filter(x => x.approver_id === me.id || can(me, 'campaigns', 'view', [x.department_id])).map(x => ({ ...x, group_ids: JSON.parse(x.group_ids) })));
+  if (!id && m === 'GET') return json((await rows(db.prepare(`SELECT x.id,x.name,x.term_id,x.department_id,x.form_id,x.opens,x.closes,x.min_n,x.status,x.approver_id,x.approver_title,x.approved_name,x.approved_title,x.approved_at,x.token,x.group_ids,u.name approver_name,(SELECT count(DISTINCT student_id) FROM members WHERE campaign_id=x.id) eligible,(SELECT count(*) FROM participations WHERE campaign_id=x.id) submitted,(SELECT count(*) FROM feedback WHERE campaign_id=x.id AND state='pending') pending FROM campaigns x LEFT JOIN users u ON u.id=x.approver_id WHERE x.status<>'trash' ORDER BY x.opens DESC`))).filter(x => x.approver_id === me.id || can(me, 'campaigns', 'view', [x.department_id])).map(x => ({ ...x, group_ids: JSON.parse(x.group_ids) })));
   if ((!id && m === 'POST') || (id && !act && m === 'PUT')) {
     const old = id ? await campaign(c, id) : null; if (old) { must(me, 'campaigns', 'edit', [old.department_id]); need(old.status === 'draft', new Err(409, 'state', 'แก้ได้เฉพาะรอบที่เป็นร่าง')); }
     must(me, 'campaigns', id ? 'edit' : 'create', [body.department_id]);
@@ -154,13 +155,13 @@ async function campaigns(c: Ctx): Promise<Response> {
     return json({ id: nid });
   }
   const x = await campaign(c, id), edit = () => must(me, 'campaigns', 'edit', [x.department_id]);
-  if (!act && m === 'DELETE') { must(me, 'campaigns', 'delete', [x.department_id]); need(x.status === 'draft', new Err(409, 'state', 'ลบได้เฉพาะรอบที่เป็นร่าง')); await db.batch([db.prepare(`DELETE FROM campaigns WHERE id=? AND status='draft'`).bind(id), audit(c, 'campaigns.delete', { id, name: x.name })]); return json({ ok: true }); }
+  if (!act && m === 'DELETE') return json(await drop(c, 'campaigns', [id], body.confirm));
   if (act === 'schedule' && m === 'POST') {
     edit(); need(x.status === 'draft', new Err(409, 'state', 'รอบนี้เปิดไปแล้ว')); need(x.closes > now, 'เวลาปิดประเมินผ่านไปแล้ว');
     need(x.approver_id && await db.prepare(`SELECT 1 FROM users WHERE id=? AND suspended=0`).bind(x.approver_id).first(), 'ต้องระบุผู้รับรองผลก่อนเปิดรอบ');
     const gs = x.group_ids; need(gs !== '[]', 'ยังไม่ได้เลือกห้องเรียนหรือกลุ่มเรียน');
     const gap = await rows(db.prepare(`SELECT g.name, EXISTS(SELECT 1 FROM assignments a JOIN teachers t ON t.id=a.teacher_id AND t.active=1 WHERE a.group_id=g.id) t, EXISTS(SELECT 1 FROM enrollments e JOIN students s ON s.id=e.student_id AND s.active=1 WHERE e.group_id=g.id) s FROM groups g WHERE g.id IN (SELECT value FROM json_each(?))`).bind(gs));
-    const noT = gap.filter(g => !g.t).map(g => g.name), noS = gap.filter(g => !g.s).map(g => g.name); need(!noT.length, `ยังไม่มีผู้สอน: ${noT.join(', ')}`); need(!noS.length, `ยังไม่มีนักเรียน: ${noS.join(', ')}`);
+    const _ = need(gap.length === JSON.parse(gs).length, 'มีห้องที่ถูกลบไปแล้วอยู่ในรอบนี้ ให้กดแก้ไขแล้วเลือกห้องใหม่'), noT = gap.filter(g => !g.t).map(g => g.name), noS = gap.filter(g => !g.s).map(g => g.name); need(!noT.length, `ยังไม่มีผู้สอน: ${noT.join(', ')}`); need(!noS.length, `ยังไม่มีนักเรียน: ${noS.join(', ')}`);
     const f = await db.prepare(`SELECT questions FROM forms WHERE id=?`).bind(x.form_id).first<any>(), set = JSON.parse((await db.prepare(`SELECT v FROM meta WHERE k='settings'`).first<any>()).v); need(f, 'ไม่พบแบบประเมิน');
     await db.batch([
       db.prepare(`UPDATE campaigns SET status='scheduled', questions=?, rubric=? WHERE id=? AND status='draft'`).bind(f.questions, JSON.stringify(set.rubric), id),
@@ -176,9 +177,9 @@ async function campaigns(c: Ctx): Promise<Response> {
   if (act === 'approver' && m === 'POST') { edit(); need(['draft', 'scheduled', 'under_review'].includes(x.status), new Err(409, 'state', 'รับรองแล้ว เปลี่ยนผู้รับรองไม่ได้')); need(await db.prepare(`SELECT 1 FROM users WHERE id=? AND suspended=0`).bind(str(body.approver_id)).first(), 'ไม่พบบัญชีผู้รับรอง'); await db.batch([db.prepare(`UPDATE campaigns SET approver_id=?, approver_title=? WHERE id=?`).bind(body.approver_id, orNull(body.approver_title), id), audit(c, 'campaigns.approver', { id, from: x.approver_id, to: body.approver_id })]); return json({ ok: true }); }
   if (act === 'progress') {
     must(me, 'progress', 'view', [x.department_id]);
-    return json(await rows(db.prepare(`SELECT g.id, g.name, b.name branch, p.name program, count(*) eligible, count(pt.student_id) submitted, sum(pt.student_id IS NULL AND EXISTS(SELECT 1 FROM ev_sessions s WHERE s.campaign_id=m.campaign_id AND s.student_id=m.student_id)) doing FROM members m JOIN groups g ON g.id=m.group_id JOIN branches b ON b.id=g.branch_id LEFT JOIN programs p ON p.id=g.program_id LEFT JOIN participations pt ON pt.campaign_id=m.campaign_id AND pt.student_id=m.student_id WHERE m.campaign_id=? GROUP BY g.id ORDER BY g.name`).bind(id)));
+    return json(await rows(db.prepare(`SELECT m.group_id id, ${gName} name, b.name branch, p.name program, count(*) eligible, count(pt.student_id) submitted, sum(pt.student_id IS NULL AND EXISTS(SELECT 1 FROM ev_sessions s WHERE s.campaign_id=m.campaign_id AND s.student_id=m.student_id)) doing FROM members m LEFT JOIN groups g ON g.id=m.group_id LEFT JOIN branches b ON b.id=g.branch_id LEFT JOIN programs p ON p.id=g.program_id LEFT JOIN participations pt ON pt.campaign_id=m.campaign_id AND pt.student_id=m.student_id WHERE m.campaign_id=? GROUP BY m.group_id ORDER BY 2`).bind(id)));
   }
-  if (act === 'nonrespondents') { must(me, 'nonrespondents', 'view', [x.department_id]); await audit(c, 'nonrespondents.view', { id }).run(); return json(await rows(db.prepare(`SELECT g.name "group", s.code, s.prefix, s.first, s.last FROM members m JOIN students s ON s.id=m.student_id JOIN groups g ON g.id=m.group_id WHERE m.campaign_id=?1 AND NOT EXISTS (SELECT 1 FROM participations WHERE campaign_id=?1 AND student_id=m.student_id) ORDER BY g.name, s.code`).bind(id))); }
+  if (act === 'nonrespondents') { must(me, 'nonrespondents', 'view', [x.department_id]); await audit(c, 'nonrespondents.view', { id }).run(); return json(await rows(db.prepare(`SELECT m.group_id, ${gName} "group", b.name branch, p.name program, s.code, s.prefix, s.first, s.last, s.school FROM members m JOIN students s ON s.id=m.student_id LEFT JOIN groups g ON g.id=m.group_id LEFT JOIN branches b ON b.id=g.branch_id LEFT JOIN programs p ON p.id=g.program_id WHERE m.campaign_id=?1 AND NOT EXISTS (SELECT 1 FROM participations WHERE campaign_id=?1 AND student_id=m.student_id) ORDER BY 2, s.code`).bind(id))); }
   if (act === 'finalize' && m === 'POST') { edit(); await finalize(c, x); return json({ ok: true }); }
   if (act === 'approve' && m === 'POST') {
     need(x.approver_id === me.id, new Err(403, 'forbidden', 'รับรองได้เฉพาะผู้รับรองที่ระบุไว้ในรอบนี้')); need(x.status === 'under_review', new Err(409, 'state', 'รอบนี้ยังไม่พร้อมรับรอง'));
@@ -233,6 +234,32 @@ async function importRows(c: Ctx): Promise<Response> {
   throw new Err(404, 'not_found', 'ไม่พบรายการ');
 }
 
+// ---------- ลบและถังขยะ ----------
+const mayDrop = (u: User, kind: string, depts?: string[]) => can(u, KINDS[kind].res, KINDS[kind].act, depts);
+async function look(c: Ctx, kind: string, ids: string[]): Promise<Item[]> {
+  need(Object.hasOwn(KINDS, kind), 'ประเภทข้อมูลไม่ถูกต้อง'); must(c.me, KINDS[kind].res, KINDS[kind].act); need(ids.length && ids.length <= 200, 'เลือกได้ครั้งละไม่เกิน 200 รายการ');
+  const l = await inspect(c.db, kind, ids, c.now); for (const i of l) { if (!mayDrop(c.me, kind, i.depts)) { i.deny = true; i.why = ['ไม่มีสิทธิ์ลบรายการของฝ่ายนี้']; } if (kind === 'users' && i.id === c.me.id) i.why = ['ลบบัญชีของตนเองไม่ได้']; if (i.heavy && ids.length > 1 && !i.why.length) i.why.push('มีคำตอบของนักเรียนแล้ว ต้องลบทีละรอบ'); }
+  return l;
+}
+async function drop(c: Ctx, kind: string, ids: string[], confirm?: unknown) {
+  const l = await look(c, kind, ids), ok = l.filter(i => !i.why.length), no = l.filter(i => i.why.length); need(l.length, new Err(404, 'not_found', 'ไม่พบรายการ หรือถูกลบไปแล้ว'));
+  if (!ok.length) throw no[0].deny ? forbid() : new Err(409, 'in_use', `ลบ “${no[0].name}” ไม่ได้: ${no[0].why.join(' และ ')}`); need(!ok[0].heavy || confirm === ok[0].name, new Err(409, 'confirm', 'รอบนี้มีคำตอบแล้ว ต้องพิมพ์ชื่อรอบเพื่อยืนยัน'));
+  const x = await remove(c.db, kind, ok, c.me.name, c.now); await c.db.batch([...x.st, audit(c, `${kind}.delete`, ok.length === 1 ? { id: ok[0].id, name: ok[0].name } : { count: ok.length, ids: ok.map(i => i.id) })]);
+  return { ok: true, trash: x.ids, deleted: ok.length, skipped: no.map(i => ({ id: i.id, name: i.name, why: i.why.join(' และ ') })) };
+}
+async function trash(c: Ctx): Promise<Response> {
+  const { db, me, p, body } = c, m = c.req.method, any = Object.keys(KINDS).filter(k => mayDrop(me, k)); need(any.length, forbid());
+  if (m === 'GET') { const l = await rows(db.prepare(`SELECT id,kind,name,info,depts,at,expires,by_name FROM trash WHERE kind IN (SELECT value FROM json_each(?)) ORDER BY at DESC, name LIMIT 1000`).bind(JSON.stringify(any))); return json(l.filter(e => mayDrop(me, e.kind, e.depts ? JSON.parse(e.depts) : undefined)).map(({ depts, ...e }) => e)); }
+  need(m === 'POST', new Err(404, 'not_found', 'ไม่พบรายการ')); const ids: string[] = [...new Set((Array.isArray(body.ids) ? body.ids : []).map(String))] as string[], kind = String(body.kind ?? '');
+  if (!p[1]) return json(await drop(c, kind, ids, body.confirm));
+  if (p[1] === 'preview') { const l = await look(c, kind, ids), ok = l.filter(i => !i.why.length); return json({ total: l.length, ok: ok.map(i => ({ id: i.id, name: i.name, info: i.info })), blocked: l.filter(i => i.why.length).map(i => ({ name: i.name, why: i.why.join(' และ ') })), effects: await effects(db, kind, ok.map(i => i.id)), type: ok[0]?.heavy ? ok[0].name : null }); }
+  need(ids.length && ids.length <= 200, 'เลือกได้ครั้งละไม่เกิน 200 รายการ'); const es = await rows<Entry>(db.prepare(`SELECT id,kind,ref,name,info,depts,data FROM trash WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(ids))); need(es.length, new Err(404, 'not_found', 'ไม่พบรายการในถังขยะ')); need(es.every(e => mayDrop(me, e.kind, e.depts ? JSON.parse(e.depts) : undefined)), forbid());
+  if (p[1] === 'restore') { const failed = []; for (const k of ORDER.filter(k => es.some(e => e.kind === k))) { const l = es.filter(e => e.kind === k); failed.push(...await restore(db, k, l, audit(c, `${k}.restore`, l.length === 1 ? { id: l[0].ref, name: l[0].name } : { count: l.length }))); } return json({ restored: es.length - failed.length, failed }); }
+  if (p[1] === 'purge') { need(body.confirm === 'ลบถาวร', new Err(409, 'confirm', 'ต้องยืนยันการลบถาวร')); await purge(db, es, audit(c, 'trash.purge', { count: es.length, kinds: [...new Set(es.map(e => e.kind))] })); return json({ purged: es.length }); }
+  throw new Err(404, 'not_found', 'ไม่พบรายการ');
+}
+const ORDER = ['branches', 'departments', 'terms', 'subjects', 'programs', 'groups', 'forms', 'roles', 'teachers', 'students', 'users', 'campaigns']; // ของที่ถูกอ้างถึงกลับมาก่อน
+
 // ---------- บุคลากร ----------
 async function staff(c: Ctx): Promise<Response> {
   const { db, me, p, body, now } = c, m = c.req.method, r = p[0], id = p[1];
@@ -241,20 +268,21 @@ async function staff(c: Ctx): Promise<Response> {
   need(!me.must_change, new Err(403, 'must_change', 'ต้องตั้งรหัสผ่านใหม่ก่อน'));
   if (r === 'overview') {
     const n = async (sql: string, ok: boolean) => ok ? Number((await db.prepare(sql).first<{ n: number }>())!.n) : null, M = can(me, 'master', 'view');
-    const [terms, programs, groups, subjects, teachers, students, noTeacher, approvers, camps] = await Promise.all([n(`SELECT count(*) n FROM terms WHERE active=1`, M), n(`SELECT count(*) n FROM programs WHERE active=1`, M), n(`SELECT count(*) n FROM groups WHERE active=1`, M), n(`SELECT count(*) n FROM subjects WHERE active=1`, M), n(`SELECT count(*) n FROM teachers WHERE active=1`, orgWide(me, 'teachers', 'view')), n(`SELECT count(*) n FROM students WHERE active=1`, orgWide(me, 'students', 'view')), n(`SELECT count(*) n FROM groups g WHERE g.active=1 AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.group_id=g.id)`, can(me, 'assignments', 'view')), n(`SELECT count(*) n FROM users WHERE suspended=0`, can(me, 'users', 'manage')), n(`SELECT count(*) n FROM campaigns`, orgWide(me, 'campaigns', 'view'))]);
+    const [terms, programs, groups, subjects, teachers, students, noTeacher, approvers, camps] = await Promise.all([n(`SELECT count(*) n FROM terms WHERE active=1`, M), n(`SELECT count(*) n FROM programs WHERE active=1`, M), n(`SELECT count(*) n FROM groups WHERE active=1`, M), n(`SELECT count(*) n FROM subjects WHERE active=1`, M), n(`SELECT count(*) n FROM teachers WHERE active=1`, orgWide(me, 'teachers', 'view')), n(`SELECT count(*) n FROM students WHERE active=1`, orgWide(me, 'students', 'view')), n(`SELECT count(*) n FROM groups g WHERE g.active=1 AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.group_id=g.id)`, can(me, 'assignments', 'view')), n(`SELECT count(*) n FROM users WHERE suspended=0`, can(me, 'users', 'manage')), n(`SELECT count(*) n FROM campaigns WHERE status<>'trash'`, orgWide(me, 'campaigns', 'view'))]);
     return json({ terms, programs, groups, subjects, teachers, students, noTeacher, users: approvers, campaigns: camps });
   }
   if (r in MASTER) {
     if (m === 'GET') { need(can(me, 'master', 'view'), forbid()); return json(await rows(db.prepare(`SELECT * FROM ${r} ORDER BY active DESC, name`))); }
-    if (m === 'DELETE') { must(me, 'master', 'delete'); await db.batch([db.prepare(`DELETE FROM ${r} WHERE id=?`).bind(id), audit(c, `${r}.delete`, { id })]); return json({ ok: true }); }
-    must(me, 'master', id ? 'edit' : 'create'); return json({ id: await save(c, r, MASTER[r], id ?? null, body, REQ[r] ?? ['name']) });
+    if (m === 'DELETE') { return json(await drop(c, r, [id])); }
+    must(me, 'master', id ? 'edit' : 'create'); if (r === 'programs') body.mode ||= 'onsite'; return json({ id: await save(c, r, MASTER[r], id ?? null, body, REQ[r] ?? ['name']) });
   }
   if (r === 'teachers') {
     if (m === 'GET') { const l = (await rows(db.prepare(`SELECT t.*, ${tDepts} depts FROM teachers t ORDER BY t.active DESC, t.code`))).map(t => ({ ...t, depts: JSON.parse(t.depts) })); return json(l.filter(t => can(me, 'teachers', 'view', t.depts) || t.id === me.teacher_id)); }
     if (p[2] === 'photo' || (id === 'photo' && p[2])) {
       const t = id === 'photo' ? await db.prepare(`SELECT id FROM teachers WHERE code=?`).bind(decodeURIComponent(p[2])).first<any>() : { id }; need(t, new Err(404, 'not_found', 'ไม่พบรหัสผู้สอนนี้')); const x = await teacherRow(c, t.id); must(me, 'teachers', 'edit', x.depts);
+      if (m === 'DELETE') { await db.batch([db.prepare(`UPDATE teachers SET photo=NULL WHERE id=?`).bind(x.id), audit(c, 'teachers.photo', { id: x.id, removed: true })]); return json({ ok: true }); }
       const k = await savePhoto(c); await db.batch([db.prepare(`UPDATE teachers SET photo=? WHERE id=?`).bind(k, x.id), audit(c, 'teachers.photo', { id: x.id })]); return json({ photo: k }); }
-    if (m === 'DELETE') { const t = await teacherRow(c, id); must(me, 'teachers', 'delete', t.depts); need(!(await db.prepare(`SELECT 1 FROM targets WHERE teacher_id=? LIMIT 1`).bind(id).first()), new Err(409, 'in_use', 'ผู้สอนมีผลประเมินแล้ว ให้ปิดใช้งานแทน')); await db.batch([db.prepare(`DELETE FROM assignments WHERE teacher_id=?`).bind(id), db.prepare(`DELETE FROM teachers WHERE id=?`).bind(id), audit(c, 'teachers.delete', { id, code: t.code })]); return json({ ok: true }); }
+    if (m === 'DELETE') return json(await drop(c, 'teachers', [id]));
     must(me, 'teachers', id ? 'edit' : 'create', [body.department_id]); if (id) must(me, 'teachers', 'edit', (await teacherRow(c, id)).depts);
     const more = [...new Set((body.depts ?? []).map(String))].filter(d => d !== body.department_id); need(more.every(d => can(me, 'teachers', 'edit', [d as string])), forbid());
     const nid = await save(c, 'teachers', T_FIELDS, id ?? null, body, ['code', 'first', 'last', 'department_id']);
@@ -264,8 +292,9 @@ async function staff(c: Ctx): Promise<Response> {
     const ds = async (sid: string) => (await rows(db.prepare(`SELECT ${gDept} d FROM enrollments e JOIN groups g ON g.id=e.group_id WHERE e.student_id=?`).bind(sid))).map(x => x.d);
     if (m === 'GET') { need(can(me, 'students', 'view'), forbid()); const g = c.url.searchParams.get('group'), q = c.url.searchParams.get('q')?.trim(), off = Math.max(0, Number(c.url.searchParams.get('offset')) || 0), wide = orgWide(me, 'students', 'view'), my = JSON.stringify(me.roles.filter(x => x.grants.students?.includes('view')).flatMap(x => x.departments ?? []));
       const w = `(?1='' OR EXISTS(SELECT 1 FROM enrollments e WHERE e.student_id=s.id AND e.group_id=?1)) AND (?2='' OR instr(s.code,upper(?2)) OR instr(s.first||' '||s.last,?2)) AND (?3=1 OR EXISTS(SELECT 1 FROM enrollments e JOIN groups g ON g.id=e.group_id JOIN programs p ON p.id=g.program_id WHERE e.student_id=s.id AND p.department_id IN (SELECT value FROM json_each(?4))))`, b = [g ?? '', q ?? '', wide ? 1 : 0, my];
+      if (c.url.searchParams.get('ids')) return json((await rows(db.prepare(`SELECT s.id FROM students s WHERE ${w} ORDER BY s.code LIMIT 5000`).bind(...b))).map(x => x.id));
       const [l, n] = await Promise.all([rows(db.prepare(`SELECT s.*, (SELECT json_group_array(group_id) FROM enrollments WHERE student_id=s.id) groups FROM students s WHERE ${w} ORDER BY s.code LIMIT 50 OFFSET ${off | 0}`).bind(...b)), db.prepare(`SELECT count(*) n FROM students s WHERE ${w}`).bind(...b).first<any>()]); return json({ total: n.n, rows: l.map(s => ({ ...s, groups: JSON.parse(s.groups) })) }); }
-    if (m === 'DELETE') { must(me, 'students', 'delete', await ds(id)); need(!(await db.prepare(`SELECT 1 FROM members WHERE student_id=? LIMIT 1`).bind(id).first()), new Err(409, 'in_use', 'นักเรียนอยู่ในรอบประเมินแล้ว ให้ปิดใช้งานแทน')); await db.batch([db.prepare(`DELETE FROM students WHERE id=?`).bind(id), audit(c, 'students.delete', { id })]); return json({ ok: true }); }
+    if (m === 'DELETE') return json(await drop(c, 'students', [id]));
     const gs = [...new Set((body.groups ?? []).map(String))] as string[], gd = await groupDepts(c, gs); need(gd.size === gs.length, 'ไม่พบห้องเรียน'); if (id) must(me, 'students', 'edit', await ds(id)); need(orgWide(me, 'students', id ? 'edit' : 'create') || (gs.length && gs.every(g => can(me, 'students', id ? 'edit' : 'create', [gd.get(g)!]))), forbid());
     body.code = str(body.code, 40).toUpperCase() || 'EX' + token().slice(0, 8).toUpperCase(); const nid = await save(c, 'students', ['code', 'prefix', 'first', 'last', 'school'], id ?? null, body, ['code', 'first', 'last']);
     await db.batch([db.prepare(`DELETE FROM enrollments WHERE student_id=?`).bind(nid), db.prepare(`INSERT INTO enrollments SELECT ?, value FROM json_each(?)`).bind(nid, JSON.stringify(gs))]); return json({ id: nid });
@@ -280,14 +309,15 @@ async function staff(c: Ctx): Promise<Response> {
   if (r === 'import' && m === 'POST') return importRows(c);
   if (r === 'forms') {
     if (m === 'GET') { need(can(me, 'forms', 'view'), forbid()); return json((await rows(db.prepare(`SELECT * FROM forms ORDER BY active DESC, name`))).map(f => ({ ...f, questions: JSON.parse(f.questions) }))); }
-    if (m === 'DELETE') { must(me, 'forms', 'delete'); await db.batch([db.prepare(`DELETE FROM forms WHERE id=?`).bind(id), audit(c, 'forms.delete', { id })]); return json({ ok: true }); }
+    if (m === 'DELETE') return json(await drop(c, 'forms', [id]));
     must(me, 'forms', id ? 'edit' : 'create'); const qs = JSON.stringify(checkQuestions(body.questions)), name = str(body.name), nid = id ?? crypto.randomUUID(); need(name, 'ต้องตั้งชื่อแบบประเมิน');
     await db.batch([id ? db.prepare(`UPDATE forms SET name=?,questions=?,active=?,version=version+1 WHERE id=?`).bind(name, qs, body.active === 0 ? 0 : 1, id) : db.prepare(`INSERT INTO forms (id,name,questions) VALUES (?,?,?)`).bind(nid, name, qs), audit(c, `forms.${id ? 'edit' : 'create'}`, { id: nid, name })]); return json({ id: nid });
   }
   if (r === 'campaigns') return campaigns(c);
+  if (r === 'trash') return trash(c);
   if (r === 'report') return teacherReport(c, p[1], p[2]);
   if (r === 'feedback') {
-    if (m === 'GET') { const l = await rows(db.prepare(`SELECT f.id,f.text,f.state,t.snap FROM feedback f JOIN targets t ON t.id=f.target_id WHERE f.campaign_id=? ORDER BY f.id`).bind(c.url.searchParams.get('campaign') ?? '')); return json(l.map(f => ({ ...f, snap: JSON.parse(f.snap) })).filter(f => can(me, 'feedback', 'view', [f.snap.department_id])).map(f => ({ id: f.id, text: f.text, state: f.state, teacher: f.snap.teacher }))); }
+    if (m === 'GET') { const l = await rows(db.prepare(`SELECT f.id,f.text,f.state,t.snap FROM feedback f JOIN targets t ON t.id=f.target_id JOIN campaigns x ON x.id=f.campaign_id AND x.status<>'trash' WHERE f.campaign_id=? ORDER BY f.id`).bind(c.url.searchParams.get('campaign') ?? '')); return json(l.map(f => ({ ...f, snap: JSON.parse(f.snap) })).filter(f => can(me, 'feedback', 'view', [f.snap.department_id])).map(f => ({ id: f.id, text: f.text, state: f.state, teacher: f.snap.teacher }))); }
     need(['approved', 'hidden', 'pending'].includes(body.state) && Array.isArray(body.ids), 'ข้อมูลไม่ถูกต้อง'); const l = await rows(db.prepare(`SELECT f.id, json_extract(t.snap,'$.department_id') d, x.status FROM feedback f JOIN targets t ON t.id=f.target_id JOIN campaigns x ON x.id=f.campaign_id WHERE f.id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(body.ids)));
     need(l.length === body.ids.length && l.every(f => can(me, 'feedback', 'edit', [f.d])), forbid()); need(l.every(f => f.status === 'under_review'), new Err(409, 'state', 'แก้ได้เฉพาะก่อนรับรองผล')); await db.batch([db.prepare(`UPDATE feedback SET state=? WHERE id IN (SELECT value FROM json_each(?))`).bind(body.state, JSON.stringify(body.ids)), audit(c, 'feedback.review', { count: l.length, state: body.state })]); return json({ ok: true });
   }
@@ -297,13 +327,14 @@ async function staff(c: Ctx): Promise<Response> {
   if (r === 'audit') { must(me, 'audit', 'view'); return json(await rows(db.prepare(`SELECT at,user_name,action,detail FROM audit WHERE id<? ORDER BY id DESC LIMIT 100`).bind(Number(c.url.searchParams.get('before')) || 9e15))); }
   if (r === 'roles') {
     must(me, 'users', 'manage'); if (m === 'GET') return json((await rows(db.prepare(`SELECT * FROM roles`))).map(x => ({ ...x, grants: JSON.parse(x.grants) })));
-    if (m === 'DELETE') { need(id !== 'admin', 'ลบบทบาทผู้ดูแลระบบไม่ได้'); await db.batch([db.prepare(`DELETE FROM roles WHERE id=?`).bind(id), audit(c, 'roles.delete', { id })]); return json({ ok: true }); }
+    if (m === 'DELETE') return json(await drop(c, 'roles', [id]));
     const g = Object.fromEntries(Object.entries(body.grants ?? {}).filter(([, a]) => Array.isArray(a) && a.length).map(([k, a]) => [k, [...new Set((a as string[]).map(String))]])); if (id === 'admin') g.users = ['manage']; const nid = id ?? crypto.randomUUID(), name = str(body.name); need(name, 'ต้องตั้งชื่อบทบาท'); need(!me.roles.some(x => x.id === id) || id === 'admin', 'แก้บทบาทที่ตนเองใช้อยู่ไม่ได้');
     await db.batch([db.prepare(`INSERT INTO roles VALUES (?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, grants=excluded.grants`).bind(nid, name, JSON.stringify(g)), audit(c, 'roles.edit', { id: nid, name, grants: g })]); return json({ id: nid });
   }
   if (r === 'users') {
     must(me, 'users', 'manage');
     if (m === 'GET') { const [us, ur] = await Promise.all([rows(db.prepare(`SELECT id,email,name,position,teacher_id,suspended,must_change FROM users ORDER BY name`)), rows(db.prepare(`SELECT * FROM user_roles`))]); return json(us.map(u => ({ ...u, roles: ur.filter(x => x.user_id === u.id).map(x => ({ id: x.role_id, departments: x.departments ? JSON.parse(x.departments) : null, expires: x.expires })) }))); }
+    if (m === 'DELETE') return json(await drop(c, 'users', [id]));
     need(id !== me.id, new Err(403, 'forbidden', 'แก้สิทธิ์หรือสถานะของตนเองไม่ได้')); const nid = id ?? crypto.randomUUID(), st: D1PreparedStatement[] = [], name = str(body.name); need(name, 'ต้องกรอกชื่อ');
     if (!id) { need(keyOk(body.key), 'ต้องตั้งรหัสผ่านชั่วคราว'); const h = await hashKey(body.key); st.push(db.prepare(`INSERT INTO users (id,email,name,position,teacher_id,salt,hash) VALUES (?,?,?,?,?,?,?)`).bind(nid, mailOf(body.email), name, orNull(body.position), orNull(body.teacher_id), h.salt, h.hash)); }
     else { st.push(db.prepare(`UPDATE users SET name=?,position=?,teacher_id=?,suspended=? WHERE id=?`).bind(name, orNull(body.position), orNull(body.teacher_id), body.suspended ? 1 : 0, id)); if (keyOk(body.key)) { const h = await hashKey(body.key); st.push(db.prepare(`UPDATE users SET salt=?,hash=?,must_change=1 WHERE id=?`).bind(h.salt, h.hash, id)); } if (body.suspended || body.key) st.push(db.prepare(`DELETE FROM sessions WHERE user_id=?`).bind(id)); }
@@ -340,6 +371,8 @@ async function auth(c: Ctx): Promise<Response> {
 const readCookie = (r: Request) => r.headers.get('cookie')?.match(/(?:^|;\s*)__Host-dnr=([0-9a-f]{64})/)?.[1];
 
 export default {
+  // ทุกวัน: ลบของในถังขยะที่ครบ 30 วัน
+  async scheduled(_: ScheduledController, env: Env) { await ensureSchema(env.DB); await sweep(env.DB, Date.now()); },
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url); if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try {

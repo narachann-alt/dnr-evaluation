@@ -57,6 +57,10 @@ export const MIGRATIONS: (() => string[])[] = [() => [
   ...ROLES.map(([id, name, g]) => `INSERT INTO roles VALUES ('${id}', ${esc(name)}, ${esc(JSON.stringify(g))})`),
   `INSERT INTO forms (id, name, questions) VALUES ('${uid()}', 'แบบประเมินผู้สอน (Default Template V1)', ${esc(JSON.stringify(DEFAULT_FORM))})`,
   `INSERT INTO meta VALUES ('settings', ${esc(JSON.stringify({ org: 'โรงเรียนดาวนายร้อย', system: 'DNR Evaluation', logo: null, rubric: RUBRIC }))})`,
+], () => [
+  // 0.3.0 ถังขยะ: สำเนาของรายการที่ลบ เก็บไว้กู้คืน 30 วัน
+  `CREATE TABLE trash (id TEXT PRIMARY KEY, kind TEXT NOT NULL, ref TEXT NOT NULL, name TEXT NOT NULL, info TEXT, depts TEXT, data TEXT NOT NULL, at INTEGER NOT NULL, expires INTEGER NOT NULL, by_name TEXT, UNIQUE (kind, ref)) WITHOUT ROWID`,
+  `CREATE INDEX trash_x ON trash(expires)`,
 ]];
 
 let ready = false;
